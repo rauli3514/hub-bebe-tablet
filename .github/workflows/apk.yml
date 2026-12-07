@@ -23,8 +23,21 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Descifrar la llave de firma
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -z "$KEYSTORE_PASS" ]; then echo "Falta el secreto KEYSTORE_PASS (Settings > Secrets and variables > Actions)"; exit 1; fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in app/firma.enc -out app/firma.keystore -pass env:KEYSTORE_PASS
+
       - name: Compilar
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: gradle :app:assembleRelease --stacktrace
+
+      - name: Borrar la llave descifrada
+        if: always()
+        run: rm -f app/firma.keystore
 
       - name: Renombrar
         run: cp app/build/outputs/apk/release/app-release.apk hub-bebe-tablet.apk

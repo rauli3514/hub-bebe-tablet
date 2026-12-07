@@ -16,11 +16,12 @@ android {
 
     signingConfigs {
         create("hub") {
-            // Llave propia del proyecto: así cada APK nueva se instala encima de la anterior sin borrar nada.
-            storeFile = file("hub-bebe.keystore")
-            storePassword = "hubbebe2026"
+            // La llave de firma no está en el repositorio: GitHub la descifra al compilar (secreto KEYSTORE_PASS).
+            // Siempre la misma llave, así cada APK nueva se instala encima de la anterior.
+            storeFile = file("firma.keystore")
+            storePassword = System.getenv("KEYSTORE_PASS") ?: ""
             keyAlias = "hubbebe"
-            keyPassword = "hubbebe2026"
+            keyPassword = System.getenv("KEYSTORE_PASS") ?: ""
         }
     }
 

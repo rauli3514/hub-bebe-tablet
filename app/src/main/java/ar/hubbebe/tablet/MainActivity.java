@@ -54,7 +54,7 @@ import java.util.Locale;
  * y cuida la batería y la temperatura de un equipo que pasa todo el día enchufado.
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "1.0";
+    static String VERSION = "1.0";
 
     WebView web;
     Prefs prefs;
@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = new Prefs(this);
+        VERSION = Actualizador.nombreVersion(this);
         reinicioSiFalla();
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -259,9 +260,40 @@ public class MainActivity extends Activity {
         @Override public void run() {
             aplicarBrillo();
             revisarBateria();
+            revisarActualizacion();
             ui.postDelayed(this, 30_000);
         }
     };
+
+    // ---------------------------------------------------------------- actualización automática
+
+    long ultimaBusqueda = 0;
+    volatile boolean hayNueva = false;
+
+    /** Cada 6 horas busca una versión nueva; la instala recién cuando nadie toca la tablet hace 10 minutos. */
+    void revisarActualizacion() {
+        long ahora = System.currentTimeMillis();
+        boolean quieta = ahora - ultimoToque > 10 * 60_000L;
+        if (Actualizador.trabajando) return;
+        if (hayNueva && quieta) {
+            hayNueva = false; ultimaBusqueda = ahora;
+            new Thread(() -> Actualizador.buscar(this, true)).start();
+            return;
+        }
+        if (ahora - ultimaBusqueda < 6 * 3600_000L) return;
+        ultimaBusqueda = ahora;
+        new Thread(() -> {
+            Actualizador.buscar(this, quieta);
+            if (Actualizador.estado.startsWith("Hay una versión nueva")) hayNueva = true;
+        }).start();
+    }
+
+    void actualizarAhora() {
+        new Thread(() -> {
+            Actualizador.buscar(this, true);
+            ui.post(() -> new AlertDialog.Builder(this).setTitle("Actualización").setMessage(Actualizador.estado).setPositiveButton("Cerrar", null).show());
+        }).start();
+    }
 
     // ---------------------------------------------------------------- batería y temperatura
 
@@ -434,12 +466,14 @@ public class MainActivity extends Activity {
 
     void menu() {
         String[] op = {"Recargar la página", "Ajustes de pantalla, batería y temperatura", "Estado y API para Home Assistant",
+            "Buscar actualización ahora",
             esDueno() && !prefs.bool("kioscoPausado") ? "Salir del modo kiosco (ir a Ajustes de Android)" : "Volver a activar el modo kiosco"};
         new AlertDialog.Builder(this).setTitle("Hub Bebé " + VERSION).setItems(op, (d, i) -> {
             if (i == 0) recargar();
             else if (i == 1) ajustes();
             else if (i == 2) infoApi();
-            else if (op[3].startsWith("Salir")) salirDelKiosco();
+            else if (i == 3) actualizarAhora();
+            else if (op[4].startsWith("Salir")) salirDelKiosco();
             else { prefs.set("kioscoPausado", false); kiosco(); }
         }).show();
     }
@@ -486,7 +520,8 @@ public class MainActivity extends Activity {
         String ip = ip();
         String txt = "Batería: " + nivel + "% · " + (cargando ? "cargando" : "sin cargar") + " (" + enchufe + ")\n"
             + "Temperatura: " + temp + " °C · salud: " + salud + "\n"
-            + "Modo kiosco total: " + (esDueno() ? "sí" : "no (ver LEEME)") + "\n\n"
+            + "Modo kiosco total: " + (esDueno() ? "sí" : "no (ver LEEME)") + "\n"
+            + "Versión: " + VERSION + (Actualizador.estado.isEmpty() ? "" : " · " + Actualizador.estado) + "\n\n"
             + "API local para Home Assistant\n"
             + "Dirección: http://" + (ip.isEmpty() ? "IP-de-la-tablet" : ip) + ":2323\n"
             + "Clave: " + prefs.apiToken() + "\n\n"
