@@ -127,7 +127,7 @@ public class MainActivity extends Activity {
         web.loadUrl(url + (url.contains("#") ? "" : "#hub"));
 
         registerReceiver(bateria, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        tts = new TextToSpeech(this, st -> { if (st == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("es", "AR")); });
+        tts = new TextToSpeech(this, st -> { if (st == TextToSpeech.SUCCESS) aplicarVoz(); });
         if (prefs.apiActiva()) { api = new LocalApi(this, 2323); api.iniciar(); }
         ui.post(tick);
     }
@@ -399,7 +399,13 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- acciones (usadas por la página y por la API local)
 
     void hablar(String texto) {
-        if (tts != null && texto != null && !texto.isEmpty()) tts.speak(texto, TextToSpeech.QUEUE_ADD, null, "hub" + System.nanoTime());
+        if (tts == null || texto == null || texto.isEmpty()) return;
+        // Voz suave: de noche, más bajita.
+        int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        boolean noche = prefs.nocheDesde() > prefs.nocheHasta() ? (h >= prefs.nocheDesde() || h < prefs.nocheHasta()) : (h >= prefs.nocheDesde() && h < prefs.nocheHasta());
+        Bundle b = new Bundle();
+        b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, noche ? 0.45f : 0.8f);
+        tts.speak(texto, TextToSpeech.QUEUE_ADD, b, "hub" + System.nanoTime());
     }
 
     void fijarBrillo(int porc, int minutos) {
@@ -430,6 +436,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void escuchar() { MainActivity.this.escuchar(); }
         @JavascriptInterface public void sonar(int segundos) { MainActivity.this.sonar(segundos); }
         @JavascriptInterface public void callar() { MainActivity.this.callar(); }
+        @JavascriptInterface public String voces() { return MainActivity.this.voces(); }
+        @JavascriptInterface public String vozActual() {
+            try { return new JSONObject().put("nombre", prefs.vozNombre()).put("tono", prefs.vozTono()).put("velocidad", prefs.vozVelocidad()).toString(); }
+            catch (Exception e) { return "{}"; }
+        }
+        @JavascriptInterface public void configurarVoz(String nombre, int tono, int velocidad) {
+            prefs.set("vozNombre", nombre == null ? "" : nombre);
+            prefs.set("vozTono", Math.max(50, Math.min(200, tono)));
+            prefs.set("vozVelocidad", Math.max(50, Math.min(150, velocidad)));
+            ui.post(MainActivity.this::aplicarVoz);
+        }
     }
 
     // ---------------------------------------------------------------- voz y alarma
@@ -505,6 +522,33 @@ public class MainActivity extends Activity {
                 ui.postDelayed(pararTimbre, Math.max(3, Math.min(120, segundos)) * 1000L);
             } catch (Exception ignored) {}
         });
+    }
+
+    /** Aplica la voz elegida, con tono un poco más agudo y más lenta para que suene suave. */
+    void aplicarVoz() {
+        if (tts == null) return;
+        try {
+            tts.setLanguage(new Locale("es", "AR"));
+            String n = prefs.vozNombre();
+            if (!n.isEmpty() && tts.getVoices() != null)
+                for (android.speech.tts.Voice v : tts.getVoices()) if (v.getName().equals(n)) { tts.setVoice(v); break; }
+            tts.setPitch(prefs.vozTono() / 100f);
+            tts.setSpeechRate(prefs.vozVelocidad() / 100f);
+        } catch (Exception ignored) {}
+    }
+
+    /** Lista de voces en español instaladas en la tablet. */
+    String voces() {
+        org.json.JSONArray a = new org.json.JSONArray();
+        try {
+            if (tts != null && tts.getVoices() != null)
+                for (android.speech.tts.Voice v : tts.getVoices()) {
+                    if (!"es".equals(v.getLocale().getLanguage())) continue;
+                    a.put(new JSONObject().put("nombre", v.getName()).put("pais", v.getLocale().getCountry())
+                            .put("red", v.isNetworkConnectionRequired()).put("calidad", v.getQuality()));
+                }
+        } catch (Exception ignored) {}
+        return a.toString();
     }
 
     void callar() {
