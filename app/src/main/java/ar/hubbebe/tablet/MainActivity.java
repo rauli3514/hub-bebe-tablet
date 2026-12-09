@@ -20,7 +20,17 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import java.util.ArrayList;
 import android.text.InputType;
 import android.view.MotionEvent;
 import android.view.View;
@@ -61,6 +71,10 @@ public class MainActivity extends Activity {
     final Handler ui = new Handler(Looper.getMainLooper());
     TextToSpeech tts;
     LocalApi api;
+    SpeechRecognizer oido;
+    Ringtone timbre;
+    static final int PERMISO_MIC = 42;
+    final Runnable pararTimbre = this::callar;
 
     // Estado de la batería
     volatile int nivel = -1;
@@ -137,6 +151,8 @@ public class MainActivity extends Activity {
         try { unregisterReceiver(bateria); } catch (Exception ignored) {}
         if (api != null) api.detener();
         if (tts != null) tts.shutdown();
+        callar();
+        if (oido != null) oido.destroy();
         super.onDestroy();
     }
 
@@ -411,6 +427,88 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void despertar() { MainActivity.this.despertar(); }
         @JavascriptInterface public void recargar() { MainActivity.this.recargar(); }
         @JavascriptInterface public String version() { return VERSION; }
+        @JavascriptInterface public void escuchar() { MainActivity.this.escuchar(); }
+        @JavascriptInterface public void sonar(int segundos) { MainActivity.this.sonar(segundos); }
+        @JavascriptInterface public void callar() { MainActivity.this.callar(); }
+    }
+
+    // ---------------------------------------------------------------- voz y alarma
+
+    /** Le pasa a la página lo que se escuchó: evento 'hubvoz' con {texto} o {error}. */
+    void voz(String clave, String valor) {
+        String json = JSONObject.quote(valor == null ? "" : valor);
+        ui.post(() -> web.evaluateJavascript("window.dispatchEvent(new CustomEvent('hubvoz',{detail:{" + clave + ":" + json + "}}))", null));
+    }
+
+    /** Escucha una frase con el reconocimiento de voz de Android (Google), en español. */
+    void escuchar() {
+        ui.post(() -> {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, PERMISO_MIC);
+                return;
+            }
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) { voz("error", "sin_reconocimiento"); return; }
+            ultimoToque = System.currentTimeMillis(); aplicarBrillo();
+            if (oido == null) {
+                oido = SpeechRecognizer.createSpeechRecognizer(this);
+                oido.setRecognitionListener(new RecognitionListener() {
+                    @Override public void onReadyForSpeech(Bundle p) { voz("estado", "escuchando"); }
+                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onRmsChanged(float r) {}
+                    @Override public void onBufferReceived(byte[] b) {}
+                    @Override public void onEndOfSpeech() { voz("estado", "procesando"); }
+                    @Override public void onError(int e) { voz("error", e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "no_entendi" : "error_" + e); }
+                    @Override public void onResults(Bundle r) {
+                        ArrayList<String> l = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        if (l == null || l.isEmpty()) voz("error", "no_entendi"); else voz("texto", l.get(0));
+                    }
+                    @Override public void onPartialResults(Bundle r) {}
+                    @Override public void onEvent(int t, Bundle p) {}
+                });
+            }
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-AR");
+            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            try { oido.cancel(); oido.startListening(i); } catch (Exception e) { voz("error", "error_inicio"); }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req == PERMISO_MIC) {
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) escuchar();
+            else voz("error", "sin_permiso");
+        }
+    }
+
+    /** Suena el tono de alarma del sistema (volumen de alarmas) durante unos segundos y enciende la pantalla. */
+    void sonar(int segundos) {
+        ui.post(() -> {
+            try {
+                callar();
+                Uri u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (u == null) u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                timbre = RingtoneManager.getRingtone(this, u);
+                if (timbre == null) return;
+                timbre.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+                if (Build.VERSION.SDK_INT >= 28) timbre.setLooping(true);
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (am != null && am.getStreamVolume(AudioManager.STREAM_ALARM) == 0)
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_ALARM) / 2), 0);
+                timbre.play();
+                ultimoToque = System.currentTimeMillis(); aplicarBrillo();
+                ui.removeCallbacks(pararTimbre);
+                ui.postDelayed(pararTimbre, Math.max(3, Math.min(120, segundos)) * 1000L);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    void callar() {
+        try { if (timbre != null && timbre.isPlaying()) timbre.stop(); } catch (Exception ignored) {}
     }
 
     // ---------------------------------------------------------------- web
