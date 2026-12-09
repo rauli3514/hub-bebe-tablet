@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlarmManager;
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.admin.DevicePolicyManager;
 import android.content.BroadcastReceiver;
@@ -75,6 +78,8 @@ public class MainActivity extends Activity {
     Ringtone timbre;
     static final int PERMISO_MIC = 42;
     final Runnable pararTimbre = this::callar;
+    volatile boolean enPrimerPlano = true;
+    static final int AVISO_ID = 7;
 
     // Estado de la batería
     volatile int nivel = -1;
@@ -133,8 +138,16 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        enPrimerPlano = false;
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        enPrimerPlano = true;
+        try { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(AVISO_ID); } catch (Exception ignored) {}
         pantallaCompleta();
         kiosco();
         web.onResume();
@@ -436,6 +449,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void escuchar() { MainActivity.this.escuchar(); }
         @JavascriptInterface public void sonar(int segundos) { MainActivity.this.sonar(segundos); }
         @JavascriptInterface public void callar() { MainActivity.this.callar(); }
+        @JavascriptInterface public void alerta(String titulo, String texto, int segundos) { MainActivity.this.alerta(titulo, texto, segundos); }
+        @JavascriptInterface public boolean enPantalla() { return enPrimerPlano; }
         @JavascriptInterface public String voces() { return MainActivity.this.voces(); }
         @JavascriptInterface public String vozActual() {
             try { return new JSONObject().put("nombre", prefs.vozNombre()).put("tono", prefs.vozTono()).put("velocidad", prefs.vozVelocidad()).toString(); }
@@ -551,7 +566,32 @@ public class MainActivity extends Activity {
         return a.toString();
     }
 
+    /** Alarma completa: suena y, si hay otra app adelante (por ejemplo Spotify), muestra un aviso que vuelve al hub. */
+    void alerta(String titulo, String texto, int segundos) {
+        sonar(segundos);
+        if (enPrimerPlano) return;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel("alarmas") == null) {
+                NotificationChannel ch = new NotificationChannel("alarmas", "Alarmas del bebé", NotificationManager.IMPORTANCE_HIGH);
+                ch.setSound(null, null);
+                nm.createNotificationChannel(ch);
+            }
+            Intent abrir = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            PendingIntent pi = PendingIntent.getActivity(this, 1, abrir, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification n = new Notification.Builder(this, "alarmas")
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle(titulo).setContentText(texto)
+                    .setCategory(Notification.CATEGORY_ALARM)
+                    .setContentIntent(pi).setFullScreenIntent(pi, true)
+                    .setAutoCancel(true).build();
+            nm.notify(AVISO_ID, n);
+            try { startActivity(abrir); } catch (Exception ignored) {} // si Android lo permite, vuelve directo al hub
+        } catch (Exception ignored) {}
+    }
+
     void callar() {
+        try { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(AVISO_ID); } catch (Exception ignored) {}
         try { if (timbre != null && timbre.isPlaying()) timbre.stop(); } catch (Exception ignored) {}
     }
 
