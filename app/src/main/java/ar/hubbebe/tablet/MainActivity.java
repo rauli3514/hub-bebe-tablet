@@ -377,6 +377,24 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** Reenvía un aviso de la página (SOS, toma, remedio) al webhook de Home Assistant, que lo manda a los celulares. */
+    void avisarHA(String json) {
+        String w = prefs.webhook();
+        if (w.isEmpty() || json == null) return;
+        new Thread(() -> {
+            try {
+                JSONObject o = new JSONObject(json);
+                HttpURLConnection c = (HttpURLConnection) new URL(w).openConnection();
+                c.setRequestMethod("POST");
+                c.setConnectTimeout(5000); c.setReadTimeout(5000);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream os = c.getOutputStream()) { os.write(o.toString().getBytes(StandardCharsets.UTF_8)); }
+                c.getResponseCode(); c.disconnect();
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
     JSONObject estado() {
         JSONObject o = new JSONObject();
         try {
@@ -451,6 +469,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void callar() { MainActivity.this.callar(); }
         @JavascriptInterface public void alerta(String titulo, String texto, int segundos) { MainActivity.this.alerta(titulo, texto, segundos); }
         @JavascriptInterface public boolean enPantalla() { return enPrimerPlano; }
+        @JavascriptInterface public void avisarHA(String json) { MainActivity.this.avisarHA(json); }
         @JavascriptInterface public String voces() { return MainActivity.this.voces(); }
         @JavascriptInterface public String vozActual() {
             try { return new JSONObject().put("nombre", prefs.vozNombre()).put("tono", prefs.vozTono()).put("velocidad", prefs.vozVelocidad()).toString(); }
